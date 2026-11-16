@@ -14,7 +14,7 @@ type User struct {
 	Phone        string         `gorm:"type:varchar(20);unique;not null" json:"phone"`
 	Password     string         `gorm:"type:varchar(255);not null" json:"-"` // Hidden dari JSON response
 	Role         string         `gorm:"type:enum('admin', 'customer');default:'customer'" json:"role"`
-	OtpCode      string         `gorm:"type:varchar(6)" json:"-"`            // Kode OTP sementara
+	OtpCode      string         `gorm:"type:varchar(6)" json:"-"`             // Kode OTP sementara
 	OtpExpiresAt *time.Time     `json:"-"`                                   // Masa berlaku OTP
 	CreatedAt    time.Time      `json:"created_at"`
 	UpdatedAt    time.Time      `json:"updated_at"`
@@ -37,7 +37,7 @@ type Barber struct {
 	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
-// 3. Model Service (Opsional / bisa diabaikan jika tidak dipakai lagi)
+// 3. Model Service
 type Service struct {
 	ID          uint           `gorm:"primaryKey" json:"id"`
 	Name        string         `gorm:"type:varchar(100);not null" json:"name"`
@@ -48,14 +48,17 @@ type Service struct {
 	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
-// 4. Model Booking (Reservasi) - Status diubah ke varchar(20) agar mendukung rejected
+// 4. Model Booking (Reservasi) - Diperbarui dengan ServiceID, Service, dan TotalPrice
 type Booking struct {
 	ID          uint           `gorm:"primaryKey" json:"id"`
 	UserID      uint           `gorm:"not null" json:"user_id"`
 	User        User           `gorm:"foreignKey:UserID" json:"user"`
 	BarberID    uint           `gorm:"not null" json:"barber_id"`
 	Barber      Barber         `gorm:"foreignKey:BarberID" json:"barber"`
+	ServiceID   *uint          `json:"service_id"`                                         // Foreign Key ke Service
+	Service     Service        `gorm:"foreignKey:ServiceID" json:"service"`                // Relasi ke Model Service
 	BookingTime time.Time      `gorm:"not null" json:"booking_time"`
+	TotalPrice  float64        `gorm:"type:decimal(10,2);default:0.00" json:"total_price"` // Total harga bayar di tempat
 	Status      string         `json:"status" gorm:"type:varchar(20);default:'pending'"`
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`

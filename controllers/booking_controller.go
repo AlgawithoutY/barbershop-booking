@@ -15,7 +15,7 @@ import (
 // GET /api/bookings - Admin melihat semua booking dengan opsi filter
 func GetBookings(c *gin.Context) {
 	var bookings []models.Booking
-	query := config.DB.Preload("User").Preload("Barber")
+	query := config.DB.Preload("User").Preload("Barber").Preload("Service")
 
 	dateFilter := c.Query("date")
 	statusFilter := c.Query("status")
@@ -47,7 +47,7 @@ func GetBookings(c *gin.Context) {
 	})
 }
 
-// POST /api/bookings - Buat booking baru dengan pencegahan double-booking & batas 1 booking per hari per user (termasuk yang dibatalkan)
+// POST /api/bookings - Buat booking baru dengan pencegahan double-booking & batas 1 booking per hari per user
 func CreateBooking(c *gin.Context) {
 	var input struct {
 		BarberID    uint      `json:"barber_id" binding:"required"`
@@ -130,7 +130,6 @@ func CreateBooking(c *gin.Context) {
 	var newBooking models.Booking
 
 	errTx := config.DB.Transaction(func(tx *gorm.DB) error {
-		// A. Cek apakah user sudah pernah membuat booking di tanggal yang sama (1 akun HANYA BISA 1 KALI booking per hari, termasuk yang dibatalkan/ditolak)
 		startDateUser := dateOnly + " 00:00:00"
 		endDateUser := dateOnly + " 23:59:59"
 		
@@ -142,7 +141,6 @@ func CreateBooking(c *gin.Context) {
 			return errors.New("Anda sudah pernah membuat jadwal booking pada tanggal tersebut. 1 akun hanya diizinkan membuat 1 kali pemesanan per hari.")
 		}
 
-		// B. Cek double-booking pada jam dan barber yang sama (rebutan slot secara bersamaan)
 		var existingSlotBooking models.Booking
 		errSlotCheck := tx.Where("barber_id = ? AND booking_time = ? AND status NOT IN (?, ?)",
 			input.BarberID, input.BookingTime, "cancelled", "rejected").First(&existingSlotBooking).Error
@@ -151,7 +149,6 @@ func CreateBooking(c *gin.Context) {
 			return errors.New("Jadwal bentrok: Slot waktu ini baru saja dipesan oleh orang lain.")
 		}
 
-		// C. Jika aman, buat booking baru di dalam transaksi
 		newBooking = models.Booking{
 			UserID:      currentUserID,
 			BarberID:    input.BarberID,
@@ -171,8 +168,7 @@ func CreateBooking(c *gin.Context) {
 		return
 	}
 
-	// Ambil data relasi Preload untuk response
-	config.DB.Preload("User").Preload("Barber").First(&newBooking, newBooking.ID)
+	config.DB.Preload("User").Preload("Barber").Preload("Service").First(&newBooking, newBooking.ID)
 
 	c.JSON(http.StatusCreated, gin.H{
 		"message": "Booking berhasil dibuat",
@@ -185,7 +181,7 @@ func GetBookingByID(c *gin.Context) {
 	var booking models.Booking
 	id := c.Param("id")
 
-	if err := config.DB.Preload("User").Preload("Barber").First(&booking, id).Error; err != nil {
+	if err := config.DB.Preload("User").Preload("Barber").Preload("Service").First(&booking, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Booking tidak ditemukan"})
 		return
 	}
@@ -210,7 +206,7 @@ func UpdateBooking(c *gin.Context) {
 	}
 
 	config.DB.Model(&booking).Updates(input)
-	config.DB.Preload("User").Preload("Barber").First(&booking, booking.ID)
+	config.DB.Preload("User").Preload("Barber").Preload("Service").First(&booking, booking.ID)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Booking berhasil diupdate", "data": booking})
 }
@@ -242,7 +238,7 @@ func CancelBooking(c *gin.Context) {
 	userRole, _ := c.Get("role")
 
 	var booking models.Booking
-	if err := config.DB.Preload("User").Preload("Barber").First(&booking, id).Error; err != nil {
+	if err := config.DB.Preload("User").Preload("Barber").Preload("Service").First(&booking, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Booking tidak ditemukan"})
 		return
 	}
@@ -284,7 +280,7 @@ func CancelBooking(c *gin.Context) {
 	})
 }
 
-// GET /api/my-bookings - Ambil riwayat booking user
+// GET /api/my-bookings - Ambil riwayat booking khusus user yang sedang login (TERISOLASI PER AKUN)
 func GetMyBookings(c *gin.Context) {
 	userID, exists := c.Get("user_id")
 	if !exists {
@@ -293,7 +289,10 @@ func GetMyBookings(c *gin.Context) {
 	}
 
 	var bookings []models.Booking
-	if err := config.DB.Preload("User").Preload("Barber").Where("user_id = ?", userID).Order("booking_time DESC").Find(&bookings).Error; err != nil {
+	if err := config.DB.Preload("User").Preload("Barber").Preload("Service").
+		Where("user_id = ?", userID).
+		Order("booking_time DESC").
+		Find(&bookings).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal mengambil data booking: " + err.Error()})
 		return
 	}
@@ -304,12 +303,14 @@ func GetMyBookings(c *gin.Context) {
 	})
 }
 
-// PUT /api/bookings/:id/status - Update status booking oleh Admin
+// PUT /api/bookings/:id/status - Update status booking oleh Admin (termasuk pilihan Layanan & Total Harga)
 func UpdateBookingStatus(c *gin.Context) {
 	id := c.Param("id")
 
 	var input struct {
-		Status string `json:"status" binding:"required"`
+		Status     string  `json:"status" binding:"required"`
+		ServiceID  *uint   `json:"service_id"`
+		TotalPrice float64 `json:"total_price"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -333,19 +334,36 @@ func UpdateBookingStatus(c *gin.Context) {
 	}
 
 	var booking models.Booking
-	if err := config.DB.Preload("User").Preload("Barber").First(&booking, id).Error; err != nil {
+	if err := config.DB.Preload("User").Preload("Barber").Preload("Service").First(&booking, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Booking tidak ditemukan"})
 		return
 	}
 
 	booking.Status = input.Status
+
+	if input.ServiceID != nil && *input.ServiceID > 0 {
+		var service models.Service
+		if err := config.DB.First(&service, *input.ServiceID).Error; err == nil {
+			booking.ServiceID = input.ServiceID
+			if input.TotalPrice > 0 {
+				booking.TotalPrice = input.TotalPrice
+			} else {
+				booking.TotalPrice = service.Price
+			}
+		}
+	} else if input.TotalPrice > 0 {
+		booking.TotalPrice = input.TotalPrice
+	}
+
 	if err := config.DB.Save(&booking).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memperbarui status booking: " + err.Error()})
 		return
 	}
 
+	config.DB.Preload("User").Preload("Barber").Preload("Service").First(&booking, booking.ID)
+
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Status booking berhasil diperbarui menjadi '" + input.Status + "'",
+		"message": "Status booking berhasil diperbarui dan omzet tercatat",
 		"data":    booking,
 	})
 }
