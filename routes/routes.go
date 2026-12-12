@@ -112,7 +112,10 @@ func SetupRouter() *gin.Engine {
 			adminOnly.GET("/admin/reviews", controllers.GetAllReviewsForAdmin)
 			adminOnly.GET("/admin/reports/financial", controllers.GetFinancialReport)
 			
-			// Rute Payroll yang baru ditambahkan
+			// Rute Baru: Rekap Performa & Total Pelanggan Barber Bulanan
+			adminOnly.GET("/admin/barber-performance", controllers.GetBarberPerformance)
+			
+			// Rute Payroll
 			adminOnly.GET("/admin/payroll", controllers.GetAdminPayroll)
 
 			adminOnly.GET("/admin/settings", controllers.GetSettings)

@@ -47,7 +47,7 @@ func GetBookings(c *gin.Context) {
 	})
 }
 
-// POST /api/bookings - Buat booking baru dengan pencegahan double-booking & batas 1 booking per hari per user
+// POST /api/bookings - Buat booking baru dengan pencegahan spam & batas 1x batal per hari
 func CreateBooking(c *gin.Context) {
 	var input struct {
 		BarberID    uint      `json:"barber_id" binding:"required"`
@@ -126,21 +126,35 @@ func CreateBooking(c *gin.Context) {
 		return
 	}
 
-	// 6. MENGGUNAKAN TRANSAKSI DATABASE UNTUK MENCEGAH RACE CONDITION & DOUBLE BOOKING
+	// 6. MENGGUNAKAN TRANSAKSI DATABASE UNTUK MENCEGAH RACE CONDITION & SPAM BOOKING
 	var newBooking models.Booking
 
 	errTx := config.DB.Transaction(func(tx *gorm.DB) error {
 		startDateUser := dateOnly + " 00:00:00"
 		endDateUser := dateOnly + " 23:59:59"
 		
-		var existingUserBooking models.Booking
-		errUserCheck := tx.Where("user_id = ? AND booking_time BETWEEN ? AND ?",
-			currentUserID, startDateUser, endDateUser).First(&existingUserBooking).Error
+		// A. Cek apakah user sudah punya booking yang MASIH AKTIF (pending/confirmed/completed) di hari yang sama
+		var activeBooking models.Booking
+		errActiveCheck := tx.Where("user_id = ? AND booking_time BETWEEN ? AND ? AND status NOT IN (?, ?)",
+			currentUserID, startDateUser, endDateUser, "cancelled", "rejected").First(&activeBooking).Error
 
-		if errUserCheck == nil {
-			return errors.New("Anda sudah pernah membuat jadwal booking pada tanggal tersebut. 1 akun hanya diizinkan membuat 1 kali pemesanan per hari.")
+		if errActiveCheck == nil {
+			return errors.New("Anda sudah memiliki jadwal booking aktif pada tanggal tersebut.")
 		}
 
+		// B. Cek apakah user sudah pernah membatalkan booking (status cancelled) di hari yang sama
+		var cancelledCount int64
+		tx.Model(&models.Booking{}).
+			Where("user_id = ? AND booking_time BETWEEN ? AND ? AND status = ?",
+				currentUserID, startDateUser, endDateUser, "cancelled").
+			Count(&cancelledCount)
+
+		// Batas maksimal pembatalan: Misalnya 1 kali sehari
+		if cancelledCount >= 1 {
+			return errors.New("Anda telah mencapai batas maksimal pembatalan (1x) hari ini. Anda tidak dapat membuat booking baru lagi untuk tanggal yang sama.")
+		}
+
+		// C. Validasi Slot Waktu Barber Bentrok (Mengabaikan cancelled & rejected)
 		var existingSlotBooking models.Booking
 		errSlotCheck := tx.Where("barber_id = ? AND booking_time = ? AND status NOT IN (?, ?)",
 			input.BarberID, input.BookingTime, "cancelled", "rejected").First(&existingSlotBooking).Error
